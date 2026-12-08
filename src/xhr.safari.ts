@@ -1,4 +1,7 @@
 (function() {
+   // Same as STORED_GRAPHQL_DATA in constants.ts. Inlined because Safari injects this file
+   // as a classic script, which cannot load the shared chunk an import would create.
+   const STORED_GRAPHQL_DATA = /xdt_api__v1__(feed__reels_media|clips__(home|user)__connection_v2)/;
    const SAFARI_INSTAGRAM_XHR_MSG = 'safari-ig-dl-xhr-msg';
 
    const safariOldXHROpen = window.XMLHttpRequest.prototype.open;
@@ -57,10 +60,12 @@
             case '/graphql/query':
             case 'https://www.instagram.com/graphql/query':
                this.addEventListener('load', function () {
-                  window.postMessage({
-                     type: SAFARI_INSTAGRAM_XHR_MSG,
-                     payload: { api: 'https://www.instagram.com/graphql/query', data: this.responseText }
-                  }, '*');
+                  if (STORED_GRAPHQL_DATA.test(this.responseText)) {
+                     window.postMessage({
+                        type: SAFARI_INSTAGRAM_XHR_MSG,
+                        payload: { api: 'https://www.instagram.com/graphql/query', data: this.responseText }
+                     }, '*');
+                  }
 
                   try {
                      const data = JSON.parse(this.responseText);
@@ -133,10 +138,12 @@
             case 'https://www.threads.com/graphql/query':
             case '/api/graphql':
                this.addEventListener('load', function () {
-                  window.postMessage({
-                     type: SAFARI_INSTAGRAM_XHR_MSG,
-                     payload: { api: 'https://www.instagram.com/api/graphql', data: this.responseText }
-                  }, '*');
+                  if (STORED_GRAPHQL_DATA.test(this.responseText)) {
+                     window.postMessage({
+                        type: SAFARI_INSTAGRAM_XHR_MSG,
+                        payload: { api: 'https://www.instagram.com/api/graphql', data: this.responseText }
+                     }, '*');
+                  }
                });
                break;
             default:

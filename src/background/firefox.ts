@@ -1,21 +1,44 @@
-import {CONFIG_LIST, MESSAGE_OPEN_URL, MESSAGE_ZIP_DOWNLOAD} from '../constants';
-import type {ReelsMedia} from '../types/global';
-import {saveHighlights, saveProfileReel, saveReels, saveStories} from './fn';
-import {BlobReader, BlobWriter, TextReader, ZipWriter} from '@zip.js/zip.js';
+import {
+    CONFIG_LIST,
+    DEFAULT_DATETIME_FORMAT,
+    DEFAULT_FILENAME_FORMAT,
+    MESSAGE_OPEN_URL,
+    MESSAGE_ZIP_DOWNLOAD
+} from '../constants';
+import type { ReelsMedia } from '../types/global';
+import { findValueByKey, limitMapSize, saveHighlights, saveProfileReel, saveReels, saveStories } from './fn';
 
 browser.runtime.onInstalled.addListener(async () => {
-    const result = await chrome.storage.sync.get(CONFIG_LIST);
+    // 1. Initialize default settings
+    const result = await browser.storage.sync.get(CONFIG_LIST);
+    const defaults: Record<string, any> = {
+        setting_format_filename: DEFAULT_FILENAME_FORMAT,
+        setting_format_datetime: DEFAULT_DATETIME_FORMAT,
+    };
+
+    const updates: Record<string, any> = {};
     CONFIG_LIST.forEach((i) => {
         if (result[i] === undefined) {
-            browser.storage.sync.set({
-                [i]: true,
-            });
+            updates[i] = defaults[i] ?? true;
         }
     });
+
+    if (Object.keys(updates).length > 0) {
+        await browser.storage.sync.set(updates);
+    }
+
+    // 2. Check permissions (Firefox specific)
+    if (
+        !(await browser.permissions.contains({
+            origins: ['https://www.instagram.com/*', 'https://www.threads.com/*'],
+        }))
+    ) {
+        await browser.runtime.openOptionsPage();
+    }
 });
 
 browser.runtime.onStartup.addListener(() => {
-    browser.storage.local.set({stories_user_ids: [], id_to_username_map: []});
+    browser.storage.local.set({ stories_user_ids: [], id_to_username_map: [] });
 });
 
 async function listenInstagram(details: browser.webRequest._OnBeforeRequestDetails, jsonData: Record<string, any>) {
@@ -31,7 +54,7 @@ async function listenInstagram(details: browser.webRequest._OnBeforeRequestDetai
             break;
         default:
             if (details.url.startsWith('https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=')) {
-                const {reels, reels_media} = await browser.storage.local.get(['reels', 'reels_media']);
+                const { reels, reels_media } = await browser.storage.local.get(['reels', 'reels_media']);
                 const newArr = (reels_media || []).filter(
                     (i: ReelsMedia.ReelsMedum) => !(jsonData as ReelsMedia.Root).reels_media.find((j) => j.id === i.id)
                 );
@@ -44,40 +67,27 @@ async function listenInstagram(details: browser.webRequest._OnBeforeRequestDetai
     }
 }
 
-function findValueByKey(obj: Record<string, any>, key: string): any {
-    for (const property in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, property)) {
-            if (property === key) {
-                return obj[property];
-            } else if (typeof obj[property] === 'object') {
-                const result = findValueByKey(obj[property], key);
-                if (result !== undefined) {
-                    return result;
-                }
-            }
-        }
-    }
-}
-
 async function listenThreads(details: browser.webRequest._OnBeforeRequestDetails, jsonData: Record<string, any>) {
     async function addThreads(data: any[]) {
-        const {threads} = await browser.storage.local.get(['threads']);
+        const { threads } = await browser.storage.local.get(['threads']);
         const newMap = new Map(threads);
         for (const item of data) {
             if (!item) continue;
             const code = item.post?.code || item.code;
             if (code) {
+                newMap.delete(code);
                 newMap.set(code, item);
             }
         }
-        await browser.storage.local.set({threads: Array.from(newMap)});
+        limitMapSize(newMap, 200);
+        await browser.storage.local.set({ threads: Array.from(newMap) });
     }
 
     if (details.url === 'https://www.threads.com/graphql/query') {
         if (Array.isArray(jsonData.data?.feedData?.edges)) {
             const data = jsonData.data.feedData.edges
-                                 .map((i: any) => i.node?.text_post_app_thread?.thread_items || i.node?.thread_items || i.text_post_app_thread?.thread_items)
-                                 .flat();
+                .map((i: any) => i.node?.text_post_app_thread?.thread_items || i.node?.thread_items || i.text_post_app_thread?.thread_items)
+                .flat();
             await addThreads(data);
         } else if (Array.isArray(jsonData.data?.mediaData?.edges)) {
             const data = jsonData.data.mediaData.edges.map((i: any) => i.node.thread_items).flat();
@@ -112,10 +122,19 @@ function listener(details: browser.webRequest._OnBeforeRequestDetails) {
     const decoder = new TextDecoder('utf-8');
     const encoder = new TextEncoder();
 
-    const data: any[] = [];
+    let data: any[] = [];
     filter.ondata = (event: { data: ArrayBuffer }) => {
         data.push(event.data);
     };
+
+    const cleanUp = () => {
+        data = [];
+        try {
+            filter.close();
+        } catch (e) {
+        }
+    };
+    filter.onerror = cleanUp;
 
     filter.onstop = async () => {
         let str = '';
@@ -124,9 +143,10 @@ function listener(details: browser.webRequest._OnBeforeRequestDetails) {
         } else {
             for (let i = 0; i < data.length; i++) {
                 const stream = i !== data.length - 1;
-                str += decoder.decode(data[i], {stream});
+                str += decoder.decode(data[i], { stream });
             }
         }
+        data = [];
 
         // !use try catch to avoid error that may cause page not working
         try {
@@ -139,7 +159,7 @@ function listener(details: browser.webRequest._OnBeforeRequestDetails) {
                 // routePath	"/stories/{username}/{?initial_media_id}/"
                 if (details.url === 'https://www.instagram.com/ajax/bulk-route-definitions/') {
                     const {
-                        payload: {payloads},
+                        payload: { payloads },
                     } = JSON.parse(str.split(/\s*for\s+\(;;\);\s*/)[1]);
                     const {
                         stories_user_ids,
@@ -150,7 +170,7 @@ function listener(details: browser.webRequest._OnBeforeRequestDetails) {
                     for (const [key, value] of Object.entries(payloads)) {
                         if (key.startsWith('/stories/')) {
                             // @ts-ignore
-                            const {rootView} = value.result.exports;
+                            const { rootView } = value.result.exports;
                             nameToId.set(key.split('/')[2], rootView.props.user_id);
                             idToName.set(rootView.props.user_id, key.split('/')[2]);
                         }
@@ -162,23 +182,29 @@ function listener(details: browser.webRequest._OnBeforeRequestDetails) {
                 }
                 if (details.url === 'https://www.threads.com/ajax/route-definition/' && str.includes('searchResults')) {
                     str.split(/\s*for\s+\(;;\);\s*/)
-                       .filter((_) => _)
-                       .map((i) => listenThreads(details, JSON.parse(i)));
+                        .filter((_) => _)
+                        .map((i) => listenThreads(details, JSON.parse(i)));
                 }
             } catch {
             }
+        } finally {
+            try {
+                filter.write(encoder.encode(str));
+            } catch (e) {
+            }
+            try {
+                filter.close();
+            } catch (e) {
+            }
         }
-
-        filter.write(encoder.encode(str));
-        filter.close();
     };
 }
 
 browser.webRequest.onBeforeRequest.addListener(
     (details) => {
         try {
-            const {method, url} = details;
-            const {pathname} = new URL(url);
+            const { method, url } = details;
+            const { pathname } = new URL(url);
 
             if (method === 'GET' && pathname.startsWith('/api/v1/feed/user/') && pathname.endsWith('/username/')) {
                 listener(details); // get user hd_profile_pic_url_info
@@ -206,32 +232,23 @@ browser.webRequest.onBeforeRequest.addListener(
         } catch {
         }
     },
-    {urls: ['https://www.instagram.com/*', 'https://www.threads.com/*']},
+    { urls: ['https://www.instagram.com/*', 'https://www.threads.com/*'] },
     ['blocking']
 );
 
-browser.runtime.onInstalled.addListener(async () => {
-    if (
-        !(await browser.permissions.contains({
-            origins: ['https://www.instagram.com/*', 'https://www.threads.com/*'],
-        }))
-    ) {
-        await browser.runtime.openOptionsPage();
-    }
-});
-
 browser.runtime.onMessage.addListener(async (message, sender) => {
     console.log(message, sender);
-    const {type, data} = message;
+    const { type, data } = message;
     switch (type) {
         case MESSAGE_OPEN_URL:
-            await browser.tabs.create({url: data, index: sender.tab!.index + 1});
+            await browser.tabs.create({ url: data, index: sender.tab!.index + 1 });
             break;
         case MESSAGE_ZIP_DOWNLOAD:
+            const { BlobReader, BlobWriter, TextReader, ZipWriter } = await import('@zip.js/zip.js');
             const zipFileWriter = new BlobWriter();
             const zipWriter = new ZipWriter(zipFileWriter);
             for (const item of data.blobList) {
-                const {filename, content} = item;
+                const { filename, content } = item;
                 if (filename === "caption.txt") {
                     await zipWriter.add(filename, new TextReader(content), {
                         useWebWorkers: false,
@@ -239,7 +256,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
                     continue
                 }
                 let extension = content.type.split('/').pop() || 'jpg';
-                const {setting_format_replace_jpeg_with_jpg} = await browser.storage.sync.get(['setting_format_replace_jpeg_with_jpg']);
+                const { setting_format_replace_jpeg_with_jpg } = await browser.storage.sync.get(['setting_format_replace_jpeg_with_jpg']);
                 if (setting_format_replace_jpeg_with_jpg) {
                     extension = extension.replace('jpeg', 'jpg');
                 }

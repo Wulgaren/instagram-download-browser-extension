@@ -13,3 +13,15 @@ export function getParentSectionNode(node: HTMLElement | null) {
     }
     return getParentSectionNode(node.parentElement);
 }
+
+export function getCurrentStepFromDotsList(dotslists: ArrayLike<Element>) {
+    const nodes = Array.from(dotslists);
+    for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i]["ariaCurrent"] === 'step') {
+            return i
+        }
+    }
+    const counts = nodes.map(node => node.classList.length);
+    const baseCount = Math.min(...counts);
+    return nodes.findIndex(node => node.classList.length === baseCount + 1);
+}

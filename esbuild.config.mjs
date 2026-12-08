@@ -62,4 +62,10 @@ const ctx = await esbuild.context({
    ],
 });
 
-ctx.watch();
+// Builds once and exits; pass --watch (npm run build:chrome -- --watch) to keep rebuilding on changes.
+if (argv.includes('--watch')) {
+   await ctx.watch();
+} else {
+   await ctx.rebuild();
+   await ctx.dispose();
+}

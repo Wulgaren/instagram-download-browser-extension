@@ -112,7 +112,7 @@ export const getDataFromAPI = async (articleNode: HTMLElement) => {
             return null;
         }
         if (!mediaInfoCache.has(mediaId)) {
-            const url = 'https://i.instagram.com/api/v1/media/' + mediaId + '/info/';
+            const url = 'https://www.instagram.com/api/v1/media/' + mediaId + '/info/';
             const resp = await fetch(url, {
                 method: 'GET',
                 headers: {
@@ -129,6 +129,10 @@ export const getDataFromAPI = async (articleNode: HTMLElement) => {
                 return null;
             }
             const respJson = await resp.json();
+            if (!Array.isArray(respJson?.items) || respJson.items.length === 0) {
+                console.error('Info API returned no items', { postId, mediaId, respJson });
+                return null;
+            }
             mediaInfoCache.set(mediaId, respJson);
         }
         const infoJson = mediaInfoCache.get(mediaId);
